@@ -1,0 +1,82 @@
+name: Build IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Git tag to build and publish (must already exist, e.g. v1.0.7)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    name: Build unsigned IPA
+    runs-on: xcode-27
+    timeout-minutes: 60
+
+    steps:
+      - name: Checkout tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag }}
+          fetch-depth: 0
+
+      - name: Checkout MFi credentials (resources branch)
+        uses: actions/checkout@v4
+        with:
+          ref: resources
+          path: .mfi-credentials
+
+      - name: Install MFi credentials
+        run: |
+          set -euo pipefail
+          mkdir -p Reloc/Resources/MFi
+          cp -R .mfi-credentials/Reloc/Resources/MFi/. Reloc/Resources/MFi/
+          rm -rf .mfi-credentials
+          test -f Reloc/Resources/MFi/certificate.p7b
+          test -f Reloc/Resources/MFi/identity.pk8
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Build archive (unsigned)
+        run: |
+          set -euo pipefail
+          xcodebuild archive \
+            -project Reloc.xcodeproj \
+            -scheme Reloc \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "$RUNNER_TEMP/Reloc.xcarchive" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO
+
+      - name: Package unsigned IPA
+        id: package
+        run: |
+          set -euo pipefail
+          APP_PATH="$RUNNER_TEMP/Reloc.xcarchive/Products/Applications/Reloc.app"
+          test -d "$APP_PATH"
+
+          IPA_NAME="Reloc.ipa"
+          rm -rf "$RUNNER_TEMP/Payload"
+          mkdir -p "$RUNNER_TEMP/Payload"
+          ditto "$APP_PATH" "$RUNNER_TEMP/Payload/Reloc.app"
+          ditto -c -k --sequesterRsrc --keepParent \
+            "$RUNNER_TEMP/Payload" "$RUNNER_TEMP/$IPA_NAME"
+
+          echo "ipa_name=$IPA_NAME" >> "$GITHUB_OUTPUT"
+          echo "ipa_path=$RUNNER_TEMP/$IPA_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag }}
+          name: ${{ inputs.tag }}
+          files: ${{ steps.package.outputs.ipa_path }}
+          fail_on_unmatched_files: true
+          token: ${{ secrets.GITHUB_TOKEN }}
+
